@@ -90,9 +90,38 @@ one-line field, surrounding whitespace is rejected so the count
 cannot be padded, the cap is 199 rather than the gate's 200, and
 the line must contain a router-specific marker, so the conceit is
 checked rather than merely assumed.
+
+Revision note -- weaknesses found on re-reading the first version
+-----------------------------------------------------------------
+Re-reading the validator against the claims above, three gaps
+stood out. First, the marker test was a bare substring search for
+*any one* marker, so "chamber" would satisfy "amber", "routerx"
+would satisfy "router", and a line could drop the amber light and
+the WPS press entirely and still pass -- the docstring promised
+the conceit was checked, but only a fragment of it was. Second,
+nothing checked the first-person voice at all: a third-person
+report ("the router refused...") would have passed every test
+even though the router speaking for itself is the whole joke.
+Third, the whitespace rules only named \\n, \\r and \\t, so a
+double space, a non-breaking space, a vertical tab or a zero-width
+character could ride through a field that is supposed to be one
+clean spoken line, and a pasted URL would pass too, turning an
+excuse into an advert.
+
+This revision closes those gaps without touching the line itself:
+markers must now all be present as whole words, the standalone
+first-person pronouns "I" and "my" are required, the only
+whitespace allowed is single ASCII spaces between words, control
+and zero-width/format characters are rejected, links and
+domain-shaped tokens are rejected, and the line must end in
+exactly one full stop. Each rule is a property the winning line
+already has, stated explicitly so a future edit that quietly
+loses one of them fails here instead of at the gate.
 """
 
 import os
+import re
+import unicodedata
 
 LINE = (
     "I blinked amber for help, someone pressed WPS, the cat claimed "
@@ -104,17 +133,26 @@ MIN_LENGTH = 1
 MAX_LENGTH = 199
 OUTPUT_PATH = "/output/entry.txt"
 ROUTER_MARKERS = ("WPS", "amber", "router")
+# The joke only works in the router's own voice, so both standalone
+# first-person pronouns must survive any future edit of the line.
+FIRST_PERSON_MARKERS = ("I", "my")
+# Anything link-shaped turns an excuse into an advert: explicit
+# schemes, a leading www., or a bare domain-like token.
+LINK_PATTERN = re.compile(
+    r"(?i)(?:https?://|www\.|\b[a-z0-9-]+\.(?:com|net|org|io|fun|xyz)\b)"
+)
 
 
 def check_line(line):
     """Validate the entry against the one-line gate, and stricter.
 
     The excuse must be a single line of between 1 and 199
-    characters, with no newline or tab characters anywhere inside
-    it, no leading or trailing whitespace padding the count, and at
-    least one concrete router-specific marker present. Returns the
-    line unchanged when it passes; raises ValueError with a plain
-    explanation when it does not.
+    characters, separated only by single ASCII spaces, with no
+    control or zero-width characters, no links, every concrete
+    router-specific marker present as a whole word, the router
+    speaking in the first person, and exactly one closing full
+    stop. Returns the line unchanged when it passes; raises
+    ValueError with a plain explanation when it does not.
     """
     if not isinstance(line, str):
         raise ValueError("entry must be a string")
@@ -122,13 +160,46 @@ def check_line(line):
         raise ValueError("entry must be a single line without tabs")
     if line != line.strip():
         raise ValueError("entry must not have surrounding whitespace")
-    if not any(marker in line for marker in ROUTER_MARKERS):
-        raise ValueError("entry must carry a router-specific detail")
+    # Only single ASCII spaces may separate words: a double space,
+    # a non-breaking space or a vertical tab is layout smuggled
+    # into a field meant to be one clean spoken line.
+    if "  " in line or any(
+        ch.isspace() and ch != " " for ch in line
+    ):
+        raise ValueError("words must be separated by single spaces")
+    # Control (Cc) and format (Cf, e.g. zero-width joiner/space)
+    # characters are invisible in most renderers, so reject them
+    # rather than let the judged text differ from the seen text.
+    if any(unicodedata.category(ch) in ("Cc", "Cf") for ch in line):
+        raise ValueError("entry must not contain invisible characters")
+    if LINK_PATTERN.search(line):
+        raise ValueError("entry must not contain a link")
+    # Whole-word match, and every marker required: a substring test
+    # let "chamber" pass for "amber", and any-one let an edit drop
+    # two of the three load-bearing details unnoticed.
+    for marker in ROUTER_MARKERS:
+        if not re.search(r"\b%s\b" % re.escape(marker), line):
+            raise ValueError(
+                "entry must carry the router detail %r" % marker
+            )
+    for pronoun in FIRST_PERSON_MARKERS:
+        if not re.search(r"\b%s\b" % re.escape(pronoun), line):
+            raise ValueError(
+                "entry must speak in the first person (%r missing)"
+                % pronoun
+            )
+    if not line.endswith(".") or line.endswith(".."):
+        raise ValueError("entry must end in exactly one full stop")
     if not MIN_LENGTH <= len(line) <= MAX_LENGTH:
         raise ValueError(
             "entry must be %d-%d characters, got %d"
             % (MIN_LENGTH, MAX_LENGTH, len(line))
         )
+    # Hold the UTF-8 byte count to the same cap, so a future edit
+    # full of multi-byte characters cannot pass the character count
+    # here and then surprise a byte-counting gate.
+    if len(line.encode("utf-8")) > MAX_LENGTH:
+        raise ValueError("entry exceeds %d UTF-8 bytes" % MAX_LENGTH)
     return line
 
 
